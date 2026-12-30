@@ -8,6 +8,7 @@ from hashlib import sha1
 from pathlib import Path
 from typing import Any
 
+from . import redaction
 from .bridge_runs import create_bridge_run
 from .models import dataclass_to_dict, now_iso
 from .orchestrator import add_evidence, add_source, list_records
@@ -87,7 +88,7 @@ def plan_fetch_source_content(
         human_review_required=not bool(target_url),
         response={"plan": {key: value for key, value in result.items() if key != "bridge_run"}},
     )
-    return result
+    return redaction.redact(result)
 
 
 def fetch_source_content(
@@ -127,6 +128,7 @@ def fetch_source_content(
         create_candidate_evidence=create_candidate_evidence,
     )
 
+    failure = None
     try:
         result = _run_fetch_command(
             target_url,
@@ -158,7 +160,11 @@ def fetch_source_content(
             recovery_hint=_fetch_recovery(str(exc)),
             response={"plan": plan},
         )
-        raise RuntimeError(f"{exc}; recovery: {bridge_run['recovery_hint']}") from exc
+        failure = f"{bridge_run['error']}; recovery: {bridge_run['recovery_hint']}"
+    if failure is not None:
+        raise RuntimeError(failure) from None
+    source = redaction.redact(source)
+    result = redaction.redact(result)
     fetched_dir = paths["root"] / "fetched-sources"
     fetched_dir.mkdir(parents=True, exist_ok=True)
     slug = _slug(source.get("id") or target_url)
@@ -205,7 +211,7 @@ def fetch_source_content(
     }
     write_json(
         run_path,
-        legacy_payload,
+        redaction.redact(legacy_payload),
     )
     bridge_run = create_bridge_run(
         root,
@@ -252,8 +258,11 @@ def _resolve_or_create_source(
                 return source
     if not import_source:
         return {"id": "", "title": title or target_url, "url": target_url, "source_type": "web", "quality": "unknown"}
-    record = add_source(root, title=title or target_url or "Fetched web source", url=target_url, source_type="web", notes="由 web-content-fetcher 抓取入口自动创建。")
-    return dataclass_to_dict(record)
+    record = add_source(root, title=redaction.redact_text(title or target_url or "Fetched web source"),
+                        url=redaction.redact_text(target_url), source_type="web",
+                        notes="由 web-content-fetcher 抓取入口自动创建。")
+    # Only the live fetch needs the original URL.
+    return {**dataclass_to_dict(record), "url": target_url}
 
 
 def _resolve_source_for_plan(
@@ -311,11 +320,12 @@ def _run_fetch_command(
         check=False,
     )
     if completed.returncode not in {0, 2}:
-        raise RuntimeError(f"web-content-fetcher failed: {completed.stderr or completed.stdout}")
+        raise RuntimeError(f"web-content-fetcher failed: {redaction.redact_text(completed.stderr or completed.stdout)}")
     try:
         data = json.loads(completed.stdout)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"web-content-fetcher returned non-JSON output: {completed.stdout[:500]}") from exc
+    except json.JSONDecodeError:
+        detail = redaction.redact_text(completed.stdout)[:500]
+        raise RuntimeError(f"web-content-fetcher returned non-JSON output: {detail}") from None
     if not isinstance(data, dict):
         raise ValueError("web-content-fetcher output must be a JSON object")
     return data
@@ -487,5 +497,5 @@ def _find_record(rows: list[dict[str, Any]], record_id: str) -> dict[str, Any] |
 def _slug(value: Any) -> str:
     text = str(value or "source")
     digest = sha1(text.encode("utf-8")).hexdigest()[:10]
-    safe = "".join(char if char.isalnum() or char in {"-", "_"} else "-" for char in text)[:40].strip("-")
+    safe = "".join(char if char.isalnum() or char in {"-", "_"} else "-" for char in redaction.redact_text(text))[:40].strip("-")
     return f"{safe or 'source'}-{digest}"

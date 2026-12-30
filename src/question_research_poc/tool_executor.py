@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from . import redaction
 from .models import new_id, now_iso
 from .runtime_paths import tool_registry_path
 from .storage import write_json
@@ -27,21 +28,23 @@ def run_local_tool_action(
     registry = _read_registry(Path(registry_path) if registry_path is not None else tool_registry_path())
     tool = _tool_info(registry, tool_id)
     action_plan = _build_action_plan(tool_id, action, tool, args or {})
-    result = {
+    command = str(action_plan["command"])
+    cwd = action_plan.get("cwd", tool.get("path", ""))
+    result = redaction.redact({
         "ok": True,
         "schema": TOOL_ACTION_SCHEMA,
         "tool_id": tool_id,
         "action": action,
         "dry_run": not execute,
         "executed": False,
-        "command": action_plan["command"],
-        "cwd": action_plan.get("cwd", tool.get("path", "")),
+        "command": command,
+        "cwd": cwd,
         "artifact_paths": action_plan.get("artifact_paths", []),
         "expected_effect": action_plan.get("expected_effect", "metadata_only"),
         "requires_human_confirmation": bool(action_plan.get("requires_human_confirmation", False)),
         "boundary": action_plan.get("boundary", "Whitelisted local-tool action only; no arbitrary shell commands."),
         "last_checked": now_iso(),
-    }
+    })
     if not execute:
         return result
     if result["requires_human_confirmation"]:
@@ -55,18 +58,11 @@ def run_local_tool_action(
     run_dir = _start_run_dir(project_root, tool_id, action) if project_root else None
     if run_dir:
         result["run_dir"] = str(run_dir)
-        result["task_id"] = task_id
-        (run_dir / "command.txt").write_text(str(action_plan["command"]), encoding="utf-8")
-    completed = subprocess.run(
-        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", str(action_plan["command"])],
-        cwd=str(result["cwd"] or "."),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout_seconds,
-        check=False,
-    )
+        result["task_id"] = redaction.redact_text(task_id)
+        (run_dir / "command.txt").write_text(result["command"], encoding="utf-8")
+    completed = _execute_command(command, str(cwd or "."), timeout_seconds)
+    stdout = redaction.redact_text(completed.stdout)
+    stderr = redaction.redact_text(completed.stderr)
     result.update(
         {
             "executed": True,
@@ -79,17 +75,33 @@ def run_local_tool_action(
         stdout_path = run_dir / "stdout.txt"
         stderr_path = run_dir / "stderr.txt"
         result_path = run_dir / "result.json"
-        stdout_path.write_text(completed.stdout, encoding="utf-8")
-        stderr_path.write_text(completed.stderr, encoding="utf-8")
+        stdout_path.write_text(stdout, encoding="utf-8")
+        stderr_path.write_text(stderr, encoding="utf-8")
         result["stdout_path"] = str(stdout_path)
         result["stderr_path"] = str(stderr_path)
         result["result_path"] = str(result_path)
         result["artifact_paths"] = list(result.get("artifact_paths", [])) + [str(run_dir / "command.txt"), str(stdout_path), str(stderr_path), str(result_path)]
         write_json(result_path, result)
     else:
-        result["stdout"] = completed.stdout
-        result["stderr"] = completed.stderr
+        result["stdout"] = stdout
+        result["stderr"] = stderr
     return result
+
+
+def _execute_command(command: str, cwd: str, timeout: int) -> subprocess.CompletedProcess[str]:
+    args = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command]
+    try:
+        return subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=timeout, check=False)
+    except subprocess.TimeoutExpired as exc:
+        # Partial streams may end mid-credential. Keep the timeout and the
+        # command shape but never attach the unparsed output to the exception.
+        error = subprocess.TimeoutExpired(redaction.redact(exc.cmd), exc.timeout)
+    except OSError as exc:
+        error = redaction.public_exception(exc)
+        if error is exc:
+            raise
+    raise error from None
 
 
 def allowed_tool_actions(tool_id: str | None = None) -> dict[str, list[str]]:

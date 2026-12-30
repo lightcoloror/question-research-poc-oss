@@ -1,14 +1,10 @@
 import json
-import os
 from pathlib import Path
-import sys
 from unittest.mock import patch
 
 import pytest
 
 QRP_ROOT = Path(__file__).resolve().parents[1]
-ROOT = Path(os.environ.get('QRP_TEST_WORKSPACE_ROOT', QRP_ROOT.parent)).resolve()
-sys.path.insert(0, str(ROOT / 'content-studio-poc/scripts'))
 entry = pytest.importorskip('capture_research_candidate', reason='Optional ContentStudio capture consumer is required for this cross-owner suite')
 from saved_research_candidate import inventory, sha
 from question_research_poc import evidence_autoflow as auto
@@ -133,6 +129,36 @@ def test_interruption_then_resume_without_duplicate_work(tmp_path, point):
     assert len(list((inputs[2] / 'candidate/attempts').iterdir())) == 1
 
 
+@pytest.mark.parametrize('stage', ['evidence_analysis', 'guarded_synthesis'])
+@pytest.mark.parametrize('tamper', [False, True])
+def test_resume_quality_passport_across_clock_change(tmp_path, stage, tamper):
+    inputs = setup(tmp_path / 'source', 'Recovery')
+    pending = inputs[2] / 'autoflow' / (stage + '.json')
+
+    def interrupt(*args, **kwargs):
+        if kwargs.get('observation') == pending:
+            raise RuntimeError('synthetic_interrupt')
+        return entry.advance(*args, **kwargs)
+
+    clock = 'research_workflow.research_integrity._now_iso'
+    with patch(clock, return_value='2026-01-02T03:04:05+00:00'):
+        with pytest.raises(RuntimeError, match='synthetic_interrupt'):
+            auto.advance_automatically(*inputs, QRP_ROOT, advance=interrupt)
+    if tamper:
+        value = json.loads(pending.read_text())
+        passport = value['arw_quality']['quality_summary']['integrity_gate']['passport']
+        passport['generated_at'] = '2001-01-01T00:00:00+00:00'
+        pending.write_text(json.dumps(value))
+    before = pending.read_bytes()
+    with patch(clock, return_value='2026-01-03T03:04:06+00:00'):
+        if tamper:
+            with pytest.raises(ValueError, match='autoflow_artifact_drift'):
+                run(inputs)
+        else:
+            assert run(inputs)['status'] == 'candidate_only'
+    assert pending.read_bytes() == before
+
+
 def test_drift_and_manual_stage_are_rejected(tmp_path):
     inputs = setup(tmp_path / 'source', 'Binding')
     result = entry.advance(*inputs, QRP_ROOT)
@@ -157,7 +183,7 @@ def test_cross_topic_observation_hash_rejected(tmp_path):
     run(first)
     result = entry.advance(*second, QRP_ROOT)
     assert result['status'] == 'awaiting_observation'
-    with pytest.raises(RuntimeError, match='preceding stage bytes'):
+    with pytest.raises(ValueError, match='^observation_basis_drift$'):
         entry.advance(*second, QRP_ROOT, observation=first[2] / 'autoflow/source_admission.json')
 
 
@@ -173,7 +199,7 @@ def test_unknown_request_never_replayed(tmp_path):
         raise RuntimeError('synthetic_interrupt')
     with patch.object(topic_research, '_wcf_read', side_effect=fail), pytest.raises(RuntimeError, match='synthetic_interrupt'):
         run(inputs)
-    with pytest.raises(RuntimeError, match='unknown|reservation'):
+    with pytest.raises(ValueError, match='^request_outcome_unknown$'):
         run(inputs)
 
 

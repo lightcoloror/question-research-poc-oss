@@ -5,6 +5,7 @@ from typing import Any
 
 from .completeness_audit import audit_research_completeness
 from .orchestrator import list_records
+from .source_independence import high_risk
 from .storage import load_project
 
 
@@ -29,7 +30,8 @@ def analyze_research_gaps(
     gaps = _dedupe_gaps(
         [
             *_source_gaps(topic, sources),
-            *_claim_gaps(topic, claims, evidence, ai_quality or {}, deepen_suggestions or {}),
+            *_claim_gaps(topic, claims, audit["source_independence"],
+                         ai_quality or {}, deepen_suggestions or {}),
             *_evidence_gaps(claims, evidence, ai_quality or {}),
             *_counter_evidence_gaps(claims, evidence),
             *_freshness_gaps(topic, claims, sources),
@@ -124,7 +126,7 @@ def _source_gaps(topic: str, sources: list[dict[str, Any]]) -> list[dict[str, An
 def _claim_gaps(
     topic: str,
     claims: list[dict[str, Any]],
-    evidence: list[dict[str, Any]],
+    independence: dict[str, dict[str, Any]],
     ai_quality: dict[str, Any],
     deepen_suggestions: dict[str, Any],
 ) -> list[dict[str, Any]]:
@@ -140,16 +142,14 @@ def _claim_gaps(
                 record_id="claims",
             )
         ]
-    evidence_by_claim = _evidence_by_claim(evidence)
     suggestions_by_claim = _suggestions_by_claim(deepen_suggestions)
     quality_by_claim = _quality_by_claim(ai_quality)
     gaps: list[dict[str, Any]] = []
     for claim in claims:
         claim_id = str(claim.get("id") or "")
         text = str(claim.get("text") or "")
-        notes = str(claim.get("notes") or "")
-        verdict = _claim_verdict(claim, quality_by_claim.get(claim_id, {}))
-        quality = quality_by_claim.get(claim_id, {})
+        quality = quality_by_claim.get(claim_id) or quality_by_claim.get(text) or {}
+        verdict = _claim_verdict(claim, quality)
         suggested = suggestions_by_claim.get(claim_id) or suggestions_by_claim.get(text) or []
         if verdict in {"not_found", "partial"}:
             gaps.append(
@@ -163,20 +163,19 @@ def _claim_gaps(
                     record_id=claim_id,
                 )
             )
-        if "risk_level: high" in notes or quality.get("risk_level") == "high":
-            source_diversity = int(quality.get("source_diversity") or len({row.get("source_id") for row in evidence_by_claim.get(claim_id, []) if row.get("source_id")}))
-            if source_diversity < 2:
-                gaps.append(
-                    _gap(
-                        "claim_gap",
-                        "P0",
-                        ACTIONABLE_STATUS,
-                        "高风险主张缺少第二独立来源",
-                        text,
-                        suggested or [f"{text} independent source", f"{text} contradiction"],
-                        record_id=claim_id,
-                    )
+        # A cached AI diversity score cannot override the reviewed records.
+        if (high_risk(claim) or high_risk(quality)) and independence[claim_id]["support_count"] < 2:
+            gaps.append(
+                _gap(
+                    "claim_gap",
+                    "P0",
+                    ACTIONABLE_STATUS,
+                    "高风险主张缺少第二独立来源",
+                    text,
+                    suggested or [f"{text} independent source", f"{text} contradiction"],
+                    record_id=claim_id,
                 )
+            )
     return gaps
 
 
@@ -214,7 +213,8 @@ def _counter_evidence_gaps(claims: list[dict[str, Any]], evidence: list[dict[str
         claim_id = str(claim.get("id") or "")
         text = str(claim.get("text") or "")
         rows = evidence_by_claim.get(claim_id, [])
-        if rows and not any(str(row.get("relation") or "") in {"contradicts", "context"} for row in rows):
+        if rows and not any(row.get("status") != "rejected" and row.get("relation") in {"contradicts", "context"}
+                            for row in rows):
             gaps.append(
                 _gap(
                     "counter_evidence_gap",

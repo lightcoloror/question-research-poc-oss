@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable
 
+from . import redaction
 from .ai_research_bridge import ai_research_status, import_ai_research_result, plan_ai_research_search, run_ai_research_search
 from .bridge_runs import create_bridge_run, update_bridge_run
 from .external_researcher_bridge import (
@@ -388,7 +389,7 @@ def _action_result(project_root: Path, action: str, args: dict[str, Any], run: d
         "schema": BRIDGE_ACTION_SCHEMA,
         "root": str(project_root),
         "action": action,
-        "args": args,
+        "args": redaction.redact(args),
         "status": run.get("status"),
         "executed": executed,
         "dry_run": not execute,
@@ -401,7 +402,7 @@ def _action_result(project_root: Path, action: str, args: dict[str, Any], run: d
         "recovery_hint": run.get("recovery_hint", ""),
         "blocked_by_backend": _blocked_by_backend(run),
         "human_review_required": bool(run.get("human_review_required")),
-        "result": result,
+        "result": redaction.redact(result),
     }
 
 

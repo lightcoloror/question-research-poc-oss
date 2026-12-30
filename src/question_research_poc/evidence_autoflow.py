@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import datetime
 from pathlib import Path
 
 from filelock import FileLock
@@ -56,9 +57,13 @@ def _excerpts(run, captures, retrieval):
     return result
 
 
-def _gaps(excerpts):
+def _gaps(excerpts, observed_at):
     from research_workflow.quality import quality_for_report, deepen_claim_suggestions
-    report = {'claims': [], 'sources': [], 'evidence': [], 'claim_citations': []}
+    # The passport describes this input snapshot. Use the same observation
+    # time as the bound stage receipts, at ARW's second precision. Regenerating
+    # it from the wall clock breaks the exact handoff check after a restart.
+    report = {'generated_at': datetime.fromisoformat(observed_at).isoformat(timespec='seconds'),
+              'claims': [], 'sources': [], 'evidence': [], 'claim_citations': []}
     for row in excerpts:
         cid = 'excerpt-' + row['passage']['passage_id']
         eid = 'quote-' + row['passage']['passage_id']
@@ -104,7 +109,7 @@ def _observation(contract, fixture, rows, run, retrieval):
         value['subquestions'] = [{'subquestion_id': sid,
             'text': fixture['question'], 'depth': 1, 'query_scope': 'original_question_no_semantic_decomposition',
             'basis_source_id': basis['source_id'], 'basis_quote': basis['quote'], 'basis_passage': basis['passage']}]
-        value.update(_gaps(excerpts))
+        value.update(_gaps(excerpts, fixture['observed_at']))
         seen = {canonical_reference(r['url']) for r in initial['captures']}
         remaining = [r for r in ranked_rows if canonical_reference(r['url']) not in seen]
         budget = fixture['budgets']
@@ -141,7 +146,7 @@ def _observation(contract, fixture, rows, run, retrieval):
             'evidence': []})
         claim['evidence'].append({'source_id': row['source_id'], 'text': quote, 'passage': row['passage']})
     value['claims'] = list(claims.values())
-    value.update(_gaps(excerpts))
+    value.update(_gaps(excerpts, fixture['observed_at']))
     value['independent_crosscheck'] = 'not_established'
     return value
 

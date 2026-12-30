@@ -8,6 +8,7 @@ from typing import Any, Iterable
 
 from .completeness_audit import audit_research_completeness
 from .models import project_paths
+from .source_independence import is_ai_synthesis as _is_ai_synthesis
 from .storage import load_project, read_jsonl, write_json
 
 
@@ -637,11 +638,6 @@ def _parse_note_fields(value: object) -> dict[str, str]:
         if separator and normalized in _NOTE_KEYS and raw.strip():
             fields[normalized] = raw.strip()
     return dict(sorted(fields.items()))
-
-
-def _is_ai_synthesis(notes: str) -> bool:
-    normalized = notes.lower()
-    return any(marker in normalized for marker in ("ai synthesis", "ai-synthesis", "machine-generated synthesis", "model synthesis", "模型综合", "ai生成综合"))
 
 
 def _short_text(value: str, *, max_words: int, max_chars: int) -> tuple[str, int, bool]:

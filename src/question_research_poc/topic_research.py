@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import redaction
 from .research_progress import canonical_reference, normalize_topic
 from .storage import read_json, write_json
 
@@ -52,6 +53,8 @@ def normalize_topic_input(payload, path):
 
 
 def _public_url(url):
+    if redaction.redact_text(url) != url:
+        _error('public_url_required', 'Private URL parameters cannot be stored in the public acquisition ledger')
     parsed = urlsplit(url)
     if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password or parsed.port not in {None, 443}:
         _error('public_url_required', 'Only credential-free public HTTPS URLs are accepted')
@@ -142,6 +145,8 @@ def _wcf_read(root, url, round_index, budgets, wcf_root, max_os_threads, saved_c
         if not expected_hash or _sha(path.read_bytes()) != expected_hash:
             _error('topic_capture_drift', 'Cached acquisition is not bound to a completed request or stage')
         saved = read_json(path)
+        if redaction.redact(saved) != saved:
+            _error('topic_capture_drift', 'Unsafe legacy capture requires a fresh, reviewed import')
         return _capture_row(root, path, saved, round_index, cache_hit=True)
     if saved_capture_index is None and reservation.exists():
         _error('request_outcome_unknown', 'An unfinished request reservation exists; automatic resend is forbidden')
@@ -177,6 +182,9 @@ def _wcf_read(root, url, round_index, budgets, wcf_root, max_os_threads, saved_c
             # Reserve once before materialization; replay repairs only missing
             # files from the same hash-bound source, without spending twice.
             write_json(root / 'acquisition-ledger.json', ledger)
+        # The source hash still binds the exact input, while the result hash
+        # and all replay comparisons bind only the sanitized cache copy.
+        saved = redaction.redact(saved)
         expected_bytes = json.dumps(saved, ensure_ascii=False, indent=2).encode('utf-8')
         if path.exists() and path.read_bytes() != expected_bytes:
             _error('topic_capture_drift', 'Imported capture changed; do not overwrite evidence')
@@ -253,6 +261,7 @@ def _wcf_read(root, url, round_index, budgets, wcf_root, max_os_threads, saved_c
         except ImportError:
             ledger['resource_observation'] = {'status': 'unknown'}
         write_json(root / 'acquisition-ledger.json', ledger)
+    saved = redaction.redact(saved)
     write_json(path, saved)
     write_json(reservation, {**read_json(reservation), 'status': 'completed', 'result_sha256': _sha(path.read_bytes())})
     resource = ledger['resource_observation']

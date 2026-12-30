@@ -43,6 +43,14 @@ See `docs/offline-evidence-brief-consumer-guide.md` and
 See [saved capture interfaces](docs/saved-capture-interfaces.md). Saved excerpts and lexical passage scores remain candidate material, never verified facts or publication approval.
 
 
+## Independent sources for high-risk claims
+
+A final export requires two independently sourced, reviewed evidence items per
+high-risk claim. To count them, install a compatible AI Research Workflow build
+that exposes `research_workflow.source_independence`. While the optional
+dependency pin predates that module, high-risk exports stay blocked with
+`engine_unavailable`. Ordinary project operations remain available.
+
 ## Synthetic topic-loop regression
 
 `tests/test_topic_driven_loop.py` adds eleven synthetic cases for grounded

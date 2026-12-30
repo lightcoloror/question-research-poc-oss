@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from . import redaction
 from .ai_research_bridge import (
     ai_research_status,
     fetch_ai_research_deepen_suggestions,
@@ -414,7 +415,7 @@ def _result(
         str(artifact_dir / "review-pack" / "candidate-import-table.md"),
         str(artifact_dir / "review-pack" / "review-next-actions.md"),
     ]
-    return {
+    return redaction.redact({
         "ok": status in TERMINAL_STATUSES,
         "schema": RESEARCH_LOOP_SCHEMA,
         "root": str(root),
@@ -437,7 +438,7 @@ def _result(
         "human_review_required": human_review_required,
         "artifact_dir": str(artifact_dir),
         "artifact_paths": artifact_paths,
-    }
+    })
 
 
 def _write_loop_artifacts(result: dict[str, Any], artifact_dir: Path) -> None:
@@ -516,7 +517,7 @@ def _normalize_loop_result(value: object, root: Path, artifact_dir: Path) -> dic
     result["human_review_required"] = True
     result.setdefault("imported_counts", _aggregate_imported_counts(rounds))
     result["artifact_paths"] = _artifact_paths_for(artifact_dir)
-    return result
+    return redaction.redact(result)
 
 
 def _loop_summary(payload: dict[str, Any], artifact_dir: Path) -> dict[str, Any]:

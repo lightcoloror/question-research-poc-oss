@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from . import redaction
 from .models import new_id, now_iso
 from .storage import write_json
 
@@ -56,6 +57,7 @@ def create_bridge_run(
         "run_dir": str(run_dir),
         "path": str(result_path),
     }
+    record = redaction.redact(record)
     write_json(result_path, record)
     return record
 
@@ -92,6 +94,8 @@ def update_bridge_run(
     path = Path(str(run.get("path") or ""))
     if not path:
         raise ValueError("bridge run has no path")
+    # Preserve the existing in-place progress API, not aliases to the live request.
+    run.update(redaction.redact(run))
     write_json(path, run)
     return run
 
@@ -170,6 +174,7 @@ def _normalize_run(path: Path, root: Path) -> dict[str, Any] | None:
         return None
     if not isinstance(data, dict):
         return None
+    data = redaction.redact(data)
     if data.get("schema") == BRIDGE_RUN_SCHEMA:
         row = dict(data)
         row.setdefault("path", str(path))
@@ -297,7 +302,7 @@ def _counts(rows: list[dict[str, Any]]) -> dict[str, int]:
 
 
 def _safe_slug(value: str) -> str:
-    return "".join(char if char.isalnum() or char in {"-", "_"} else "-" for char in value).strip("-") or "bridge"
+    return "".join(char if char.isalnum() or char in {"-", "_"} else "-" for char in redaction.redact_text(value)).strip("-") or "bridge"
 
 
 def _dedupe(values: list[str]) -> list[str]:

@@ -5,6 +5,7 @@ import json
 import sys
 from pathlib import Path
 
+from . import redaction
 from .ai_research_bridge import ai_research_status, import_ai_research_result, plan_ai_research_search, run_ai_research_agent_research, run_ai_research_search
 from .agent_interface import get_gate_details, get_project_dashboard, get_project_overview, get_project_status, get_review_queue, get_tool_health_dashboard, read_workflow_artifact, run_next_step
 from .agent_manifest import build_agent_manifest
@@ -80,7 +81,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         result = _dispatch(args)
     except Exception as exc:
-        payload = {"ok": False, "error": str(exc)}
+        payload = {"ok": False, "error": redaction.redact_text(str(exc))}
         if isinstance(exc, BoundedDeepLoopError):
             payload["error_code"] = exc.code
         print(json.dumps(payload, ensure_ascii=False, indent=2), file=sys.stderr)

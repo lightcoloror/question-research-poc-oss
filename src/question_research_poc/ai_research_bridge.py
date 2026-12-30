@@ -8,10 +8,12 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from . import redaction
 from .bridge_runs import create_bridge_run
 from .models import dataclass_to_dict, now_iso
 from .orchestrator import add_claim, add_evidence, add_source, list_records
 from .runtime_paths import ai_research_root, tool_registry_path
+from .source_independence import ORIGIN_FIELDS
 from .storage import ensure_project_dirs, load_project, write_json
 
 
@@ -50,9 +52,10 @@ def discover_ai_research_service(base_url: str | None = None, *, timeout_seconds
             data = _get_json(f"{resolved}{endpoint}", timeout=timeout_seconds)
             checks[endpoint] = {"ok": True, "data": data}
         except Exception as exc:
-            checks[endpoint] = {"ok": False, "error": str(exc), "recovery_hint": _ai_research_recovery(str(exc))}
+            message = redaction.redact_text(str(exc))
+            checks[endpoint] = {"ok": False, "error": message, "recovery_hint": _ai_research_recovery(message)}
     ok = any(row.get("ok") for row in checks.values())
-    return {
+    return redaction.redact({
         "ok": ok,
         "schema": "question_research_ai_research_discovery.v1",
         "tool": "ai-research-workflow",
@@ -66,7 +69,7 @@ def discover_ai_research_service(base_url: str | None = None, *, timeout_seconds
         "capabilities": checks.get("/v1/capabilities", {}).get("data") or {},
         "discovery": checks.get("/v1/discovery", {}).get("data") or {},
         "recovery_hint": "" if ok else _ai_research_recovery("; ".join(str(row.get("error", "")) for row in checks.values())),
-    }
+    })
 
 
 def plan_ai_research_search(
@@ -151,14 +154,15 @@ def run_ai_research_search(
     try:
         result = _post_json(f"{resolved_url}{endpoint}", payload, timeout=timeout_seconds)
     except Exception as exc:
+        error = redaction.redact_text(str(exc))
         failure = {
             "ok": False,
             "base_url": resolved_url,
             "query": resolved_query,
             "payload": payload,
             "plan": plan,
-            "error": str(exc),
-            "next_action": _ai_research_recovery(str(exc)),
+            "error": error,
+            "next_action": _ai_research_recovery(error),
         }
         failure["bridge_run"] = create_bridge_run(
             root,
@@ -168,11 +172,11 @@ def run_ai_research_search(
             endpoint=f"{resolved_url}{endpoint}",
             command=f"POST {resolved_url}{endpoint}",
             status="failed",
-            error=str(exc),
+            error=error,
             recovery_hint=failure["next_action"],
             response={"plan": plan},
         )
-        return failure
+        return redaction.redact(failure)
 
     run_path = _write_tool_run(root, "ai-research-search", {"plan": plan, "request": payload, "response": result, "base_url": resolved_url})
     imported = None
@@ -191,7 +195,7 @@ def run_ai_research_search(
         human_review_required=bool(imported),
         response={"result": result},
     )
-    return {
+    return redaction.redact({
         "ok": True,
         "base_url": resolved_url,
         "endpoint": endpoint,
@@ -200,7 +204,7 @@ def run_ai_research_search(
         "result": result,
         "imported": imported,
         "bridge_run": bridge_run,
-    }
+    })
 
 
 def run_ai_research_agent_research(
@@ -233,7 +237,7 @@ def run_ai_research_agent_research(
         accepted = _post_json(endpoint, payload, timeout=min(int(timeout_seconds), 30))
         final_job, events = _poll_agent_job(accepted, timeout_seconds=timeout_seconds, interval_seconds=poll_interval_seconds)
     except Exception as exc:
-        error = str(exc)
+        error = redaction.redact_text(str(exc))
         bridge_run = create_bridge_run(
             root,
             tool="ai-research-workflow",
@@ -246,7 +250,7 @@ def run_ai_research_agent_research(
             recovery_hint=_ai_research_recovery(error),
             response={"accepted": locals().get("accepted", {})},
         )
-        return {
+        return redaction.redact({
             "ok": False,
             "base_url": resolved_url,
             "endpoint": "/v1/agent/research",
@@ -259,10 +263,10 @@ def run_ai_research_agent_research(
             "run_id": "",
             "fallback_used": False,
             "bridge_run": bridge_run,
-        }
+        })
 
     ok = str(final_job.get("status") or "") == "succeeded"
-    error = str(final_job.get("error") or "")
+    error = redaction.redact_text(str(final_job.get("error") or ""))
     result_payload = final_job.get("result") if isinstance(final_job.get("result"), dict) else {}
     run_id = str(result_payload.get("run_id") or "")
     report_json: dict[str, Any] = {}
@@ -271,7 +275,7 @@ def run_ai_research_agent_research(
         try:
             report_json = fetch_ai_research_run_report(run_id, base_url=resolved_url)
         except Exception as exc:
-            report_fetch_error = str(exc)
+            report_fetch_error = redaction.redact_text(str(exc))
     run_path = _write_tool_run(
         root,
         "ai-research-agent-research",
@@ -293,7 +297,7 @@ def run_ai_research_agent_research(
         human_review_required=bool(imported),
         response={"accepted": accepted, "job": final_job, "events": events},
     )
-    return {
+    return redaction.redact({
         "ok": ok,
         "base_url": resolved_url,
         "endpoint": "/v1/agent/research",
@@ -312,7 +316,7 @@ def run_ai_research_agent_research(
         "fallback_used": False,
         "failure_reason": "" if ok else error,
         "bridge_run": bridge_run,
-    }
+    })
 
 
 def fetch_ai_research_run_quality(run_id: str, *, base_url: str | None = None, timeout_seconds: int = 30) -> dict[str, Any]:
@@ -344,7 +348,7 @@ def import_ai_research_result(
     import_claims: bool = True,
     import_evidence: bool = True,
 ) -> dict[str, Any]:
-    data = _load_result(result)
+    data = redaction.redact(_load_result(result))
     source_map: dict[str, str] = {}
     imported_sources = []
     imported_claims = []
@@ -411,7 +415,7 @@ def import_ai_research_result(
                 quote_or_note=quote,
                 relation=_relation_from_support(item),
                 confidence=_confidence_from_value(item.get("confidence")),
-                notes=_evidence_notes(item),
+                notes=_evidence_notes(item, quote),
             )
             imported_evidence.append(dataclass_to_dict(record))
             evidence_seen.add(key)
@@ -481,9 +485,9 @@ def _post_json(url: str, payload: dict[str, Any], *, timeout: int) -> dict[str, 
             raw = response.read().decode("utf-8")
     except HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"HTTP {exc.code}: {body}") from exc
+        raise RuntimeError(f"HTTP {exc.code}: {redaction.request_error(body, url)}") from None
     except URLError as exc:
-        raise RuntimeError(str(exc.reason)) from exc
+        raise RuntimeError(redaction.request_error(str(exc.reason), url)) from None
     parsed = json.loads(raw)
     if not isinstance(parsed, dict):
         raise ValueError("ai-research-workflow returned non-object JSON")
@@ -497,13 +501,13 @@ def _get_json(url: str, *, timeout: int) -> dict[str, Any]:
             raw = response.read().decode("utf-8")
     except HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"HTTP {exc.code}: {body}") from exc
+        raise RuntimeError(f"HTTP {exc.code}: {redaction.request_error(body, url)}") from None
     except URLError as exc:
-        raise RuntimeError(str(exc.reason)) from exc
+        raise RuntimeError(redaction.request_error(str(exc.reason), url)) from None
     try:
         parsed = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"ai-research-workflow returned non-JSON from {url}: {raw[:200]}") from exc
+    except json.JSONDecodeError:
+        raise RuntimeError(f"ai-research-workflow returned non-JSON from {redaction.redact_text(url)}: {redaction.request_error(raw, url)[:200]}") from None
     if not isinstance(parsed, dict):
         raise ValueError("ai-research-workflow returned non-object JSON")
     return parsed
@@ -526,7 +530,7 @@ def _poll_agent_job(accepted: dict[str, Any], *, timeout_seconds: int, interval_
             return final_job, events
         if time.monotonic() >= deadline:
             events = _get_json(events_url, timeout=min(int(timeout_seconds), 30))
-            raise RuntimeError(f"ai-research-workflow agent job timed out: {job_id}; recent_events={events.get('events', [])[-5:]}")
+            raise RuntimeError(f"ai-research-workflow agent job timed out: {job_id}; recent_events={redaction.redact(events.get('events', [])[-5:])}")
         time.sleep(interval_seconds)
 
 
@@ -579,7 +583,7 @@ def _write_tool_run(root: str | Path, prefix: str, payload: dict[str, Any]) -> P
     run_dir = paths["root"] / "tool-runs"
     run_dir.mkdir(parents=True, exist_ok=True)
     path = run_dir / f"{prefix}-{now_iso().replace(':', '-')}.json"
-    write_json(path, payload)
+    write_json(path, redaction.redact(payload))
     return path
 
 
@@ -617,8 +621,9 @@ def _extract_evidence(data: dict[str, Any]) -> list[dict[str, Any]]:
 def _find_existing_source(source: dict[str, Any], by_url: dict[str, dict[str, Any]], by_title: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
     url = str(source.get("url") or "").strip()
     title = str(source.get("title") or "").strip()
-    if url and url in by_url:
-        return by_url[url]
+    # Two different primary documents may use the same headline.
+    if url:
+        return by_url.get(url)
     if title and title in by_title:
         return by_title[title]
     return None
@@ -700,15 +705,38 @@ def _quality_from_score(source: dict[str, Any]) -> str:
     return "poor"
 
 
+def _lineage_notes(row: dict[str, Any]) -> list[str]:
+    nested = row.get("provider_metadata")
+    metadata = nested if isinstance(nested, dict) else {}
+    lines = []
+    for key in ORIGIN_FIELDS:
+        value = row.get(key) or metadata.get(key)
+        if isinstance(value, str) and value.strip():
+            lines.append(f"{key}: {value.splitlines()[0]}")
+    return lines
+
+
+def _note_field(key: str, value: Any) -> str:
+    # A continuation line from an excerpt must never become an origin field.
+    # JSON-escape multiline excerpts, including Unicode line separators.
+    text = str(value)
+    if key in {"quote_context", "snippet"} and (key == "quote_context" or [text] != text.splitlines()):
+        return f"arw_{key}_json: {json.dumps(text, ensure_ascii=True)}"
+    return f"{key}: {' '.join(text.splitlines())}"
+
+
 def _source_notes(source: dict[str, Any]) -> str:
-    parts = []
-    for key in ("snippet", "summary", "publisher", "verification_status", "published_at", "retrieved_at", "local_path", "source_path", "artifact_sha256", "content_hash", "search_engine"):
+    parts = _lineage_notes(source)
+    external_id = str(source.get("id") or source.get("source_id") or "").strip()
+    if external_id:
+        parts.append(f"arw_source_id: {external_id.splitlines()[0]}")
+    for key in ("snippet", "summary", "publisher", "verification_status", "published_at", "retrieved_at", "local_path", "source_path", "search_engine"):
         value = source.get(key)
         if value:
-            parts.append(f"{key}: {value}")
+            parts.append(_note_field(key, value))
     reasons = source.get("quality_reasons")
     if reasons:
-        parts.append(f"quality_reasons: {reasons}")
+        parts.append(_note_field("quality_reasons", reasons))
     return "\n".join(parts)
 
 
@@ -717,7 +745,7 @@ def _claim_notes(claim: dict[str, Any]) -> str:
     for key in ("claim_type", "risk_level", "verdict", "confidence"):
         value = claim.get(key)
         if value:
-            parts.append(f"{key}: {value}")
+            parts.append(_note_field(key, value))
     return "\n".join(parts)
 
 
@@ -747,10 +775,17 @@ def _confidence_from_value(value: Any) -> str:
     return "low"
 
 
-def _evidence_notes(item: dict[str, Any]) -> str:
-    parts = ["由 ai-research-workflow 导入，默认仍是 candidate，需人工审核。"]
-    for key in ("claim_relevance", "support_direction", "source_id", "verification_status", "observed_at", "retrieved_at", "source_path", "artifact_sha256", "content_hash", "extraction_method"):
+def _evidence_notes(item: dict[str, Any], quote: str) -> str:
+    parts = ["由 ai-research-workflow 导入，默认仍是 candidate，需人工审核。", *_lineage_notes(item)]
+    # The import payload has already been redacted. Retain only a bounded
+    # context that uniquely encloses this exact card, never another passage.
+    context = item.get("quote_context")
+    truncated = any(item.get(k) for k in ("context_truncated", "context_left_truncated", "context_right_truncated"))
+    if (isinstance(context, str) and not truncated and len(context) <= 16384
+            and context.strip() != quote and context.count(quote) == 1):
+        parts.append(_note_field("quote_context", context))
+    for key in ("claim_relevance", "support_direction", "source_id", "verification_status", "observed_at", "retrieved_at", "source_path", "extraction_method"):
         value = item.get(key)
         if value:
-            parts.append(f"{key}: {value}")
+            parts.append(_note_field(key, value))
     return "\n".join(parts)

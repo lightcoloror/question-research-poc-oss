@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from . import redaction
 from .ai_research_bridge import ai_research_status, import_ai_research_result, plan_ai_research_search, run_ai_research_search
 from .agent_interface import get_gate_details, get_review_queue
 from .agent_manifest import build_agent_manifest
@@ -188,7 +189,7 @@ def _handler_factory() -> type[BaseHTTPRequestHandler]:
                 else:
                     self._send_json({"ok": False, "error": "not found"}, status=404)
             except Exception as exc:
-                self._send_json({"ok": False, "error": str(exc)}, status=500)
+                self._send_json({"ok": False, "error": redaction.redact_text(str(exc))}, status=500)
 
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
@@ -646,7 +647,7 @@ def _handler_factory() -> type[BaseHTTPRequestHandler]:
                 else:
                     self._send_json({"ok": False, "error": "not found"}, status=404)
             except Exception as exc:
-                self._send_json({"ok": False, "error": str(exc)}, status=500)
+                self._send_json({"ok": False, "error": redaction.redact_text(str(exc))}, status=500)
 
         def log_message(self, format: str, *args: object) -> None:
             return
@@ -792,9 +793,9 @@ def _tool_health(tool: str) -> dict[str, Any]:
         "ok": completed.returncode == 0,
         "tool": tool,
         "returncode": completed.returncode,
-        "stdout": completed.stdout,
-        "stderr": completed.stderr,
-        "command": command,
+        "stdout": redaction.redact_text(completed.stdout),
+        "stderr": redaction.redact_text(completed.stderr),
+        "command": redaction.redact_text(command),
     }
 
 

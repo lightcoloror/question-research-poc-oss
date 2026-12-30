@@ -6,6 +6,7 @@ from typing import Any
 from .models import now_iso
 from .orchestrator import draft_answer, list_records
 from .research_plan import PLAN_FILENAME
+from .source_independence import ACTION, GATE, claim_independence, high_risk
 from .storage import ensure_project_dirs, load_project, write_json
 
 
@@ -151,6 +152,15 @@ GATE_NEXT_STEP_RULES: dict[str, dict[str, Any]] = {
         "agent_action": "只整理证据和指出风险，不自动把候选证据升级为 verified。",
         "cli": ["python -m question_research_poc.cli review-evidence --project <project> --evidence-id <id> --status verified"],
         "mcp": ["review_evidence"],
+        "ui": ["/"],
+        "can_agent_execute": False,
+        "requires_human_confirmation": True,
+    },
+    GATE: {
+        "human_action": ACTION,
+        "agent_action": "追溯原始文件，列出同源转载与尚待审核的支持证据。",
+        "cli": ["python -m question_research_poc.cli audit-gates --project <project> --target-stage final_answer"],
+        "mcp": [],
         "ui": ["/"],
         "can_agent_execute": False,
         "requires_human_confirmation": True,
@@ -304,6 +314,12 @@ def audit_research_gates(root: str | Path, *, target_stage: str = "answer_draft"
         _gate("result_file_chain_complete", not missing_result_files, "目标阶段要求的 result 文件链齐全。", severity="block" if final_stage else "warn", current="齐全" if not missing_result_files else f"缺失 {len(missing_result_files)} 个", target=", ".join(required_result_files)),
         _gate("human_reviews_recorded", bool(reviews), "已有人工/代理审核记录。", severity="warn", current=len(reviews), target=">=1"),
     ]
+    high = [claim for claim in claims if high_risk(claim)]
+    if high:
+        assessed = claim_independence(high, sources, evidence)
+        missing = [cid for cid, result in assessed.items() if result["support_count"] < 2]
+        gates.append(_gate(GATE, not missing, "高风险主张需要两条已审核的独立支持来源。",
+                           severity="block" if final_stage else "warn", current=missing, target="无缺口"))
     blockers = [gate for gate in gates if gate["severity"] == "block" and gate["status"] != "pass"]
     next_steps_payload = workflow_next_steps_from_gate_audit(
         {
@@ -771,6 +787,7 @@ def _next_actions_from_gates(gates: list[dict[str, Any]]) -> list[str]:
         "claims_present": "从研究计划或人工判断写入可验证主张。",
         "evidence_present": "抓取正文或导入搜索结果后创建证据卡。",
         "verified_evidence_present": "人工审核 evidence，将可信证据标为 verified。",
+        GATE: ACTION,
         "counter_evidence_checked": "运行反证搜索或补充 contradicts/context 证据。",
         "multi_perspective_review_present": "运行 multi-perspective-review 生成审查文件。",
         "reader_persona_review_present": "运行 reader-persona-review 生成读者盲测文件。",

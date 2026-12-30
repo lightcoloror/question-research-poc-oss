@@ -7,6 +7,7 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from . import redaction
 from .bridge_runs import create_bridge_run
 from .models import dataclass_to_dict, now_iso
 from .orchestrator import add_source, list_records
@@ -25,8 +26,8 @@ def vane_perplexica_status(base_url: str | None = None) -> dict[str, Any]:
     except Exception as exc:
         providers = {}
         ok = False
-        error = str(exc)
-    return {
+        error = redaction.redact_text(str(exc))
+    return redaction.redact({
         "ok": ok,
         "schema": "question_research_vane_perplexica_status.v1",
         "tool": "vane-perplexica",
@@ -35,7 +36,7 @@ def vane_perplexica_status(base_url: str | None = None) -> dict[str, Any]:
         "error": error,
         "recovery_hint": "" if ok else _vane_recovery(error),
         "delegation_boundary": "Vane/Perplexica is used only as an optional candidate-source search bridge; question-research-poc keeps review gates and does not treat its answer as verified evidence.",
-    }
+    })
 
 
 def plan_vane_perplexica_search(
@@ -137,7 +138,7 @@ def run_vane_perplexica_search(
         import_results=import_results,
     )
     if not plan.get("ok"):
-        return {
+        return redaction.redact({
             "ok": False,
             "plan": plan,
             "base_url": plan.get("base_url", ""),
@@ -156,13 +157,14 @@ def run_vane_perplexica_search(
                 human_review_required=True,
                 response={"plan": plan},
             ),
-        }
+        })
 
     resolved_url = str(plan["base_url"])
     payload = dict(plan["payload"])
     try:
         response = _post_json(f"{resolved_url}/api/search", payload, timeout=timeout_seconds)
     except Exception as exc:
+        error = redaction.redact_text(str(exc))
         bridge_run = create_bridge_run(
             root,
             tool="vane-perplexica",
@@ -171,20 +173,20 @@ def run_vane_perplexica_search(
             endpoint=f"{resolved_url}/api/search",
             command=f"POST {resolved_url}/api/search",
             status="failed",
-            error=str(exc),
-            recovery_hint=_vane_recovery(str(exc)),
+            error=error,
+            recovery_hint=_vane_recovery(error),
             human_review_required=True,
             response={"plan": plan},
         )
-        return {
+        return redaction.redact({
             "ok": False,
             "base_url": resolved_url,
             "payload": payload,
             "plan": plan,
-            "error": str(exc),
+            "error": error,
             "recovery_hint": bridge_run["recovery_hint"],
             "bridge_run": bridge_run,
-        }
+        })
 
     artifacts = _write_vane_artifacts(root, plan=plan, response=response)
     imported = import_vane_perplexica_result(root, response, raw_response_path=artifacts["json_path"]) if import_results else None
@@ -201,7 +203,7 @@ def run_vane_perplexica_search(
         human_review_required=bool(imported),
         response={"result": response, "candidate_context_path": artifacts["markdown_path"]},
     )
-    return {
+    return redaction.redact({
         "ok": True,
         "base_url": resolved_url,
         "query": plan["query"],
@@ -210,7 +212,7 @@ def run_vane_perplexica_search(
         "markdown_path": artifacts["markdown_path"],
         "imported": imported,
         "bridge_run": bridge_run,
-    }
+    })
 
 
 def import_vane_perplexica_result(
@@ -220,7 +222,7 @@ def import_vane_perplexica_result(
     raw_response_path: str = "",
     import_sources: bool = True,
 ) -> dict[str, Any]:
-    data = _load_result(result)
+    data = redaction.redact(_load_result(result))
     imported_sources = []
     existing_sources = list_records(root, "sources")
     existing_source_by_url = {str(row.get("url", "")).strip(): row for row in existing_sources if str(row.get("url", "")).strip()}
@@ -295,13 +297,13 @@ def _get_json(url: str, *, timeout: int) -> dict[str, Any]:
             raw = response.read().decode("utf-8")
     except HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"HTTP {exc.code}: {body}") from exc
+        raise RuntimeError(f"HTTP {exc.code}: {redaction.request_error(body, url)}") from None
     except URLError as exc:
-        raise RuntimeError(str(exc.reason)) from exc
+        raise RuntimeError(redaction.request_error(str(exc.reason), url)) from None
     try:
         parsed = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"Vane/Perplexica returned non-JSON from {url}: {raw[:200]}") from exc
+    except json.JSONDecodeError:
+        raise RuntimeError(f"Vane/Perplexica returned non-JSON from {redaction.redact_text(url)}: {redaction.request_error(raw, url)[:200]}") from None
     if not isinstance(parsed, dict):
         raise ValueError("Vane/Perplexica returned non-object JSON")
     return parsed
@@ -315,13 +317,13 @@ def _post_json(url: str, payload: dict[str, Any], *, timeout: int) -> dict[str, 
             raw = response.read().decode("utf-8")
     except HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"HTTP {exc.code}: {body}") from exc
+        raise RuntimeError(f"HTTP {exc.code}: {redaction.request_error(body, url)}") from None
     except URLError as exc:
-        raise RuntimeError(str(exc.reason)) from exc
+        raise RuntimeError(redaction.request_error(str(exc.reason), url)) from None
     try:
         parsed = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"Vane/Perplexica returned non-JSON from {url}: {raw[:200]}") from exc
+    except json.JSONDecodeError:
+        raise RuntimeError(f"Vane/Perplexica returned non-JSON from {redaction.redact_text(url)}: {redaction.request_error(raw, url)[:200]}") from None
     if not isinstance(parsed, dict):
         raise ValueError("Vane/Perplexica returned non-object JSON")
     return parsed
@@ -418,7 +420,7 @@ def _write_vane_artifacts(root: str | Path, *, plan: dict[str, Any], response: d
         },
     )
     markdown_path = run_path.with_suffix(".md")
-    markdown_path.write_text(_render_markdown(plan, response), encoding="utf-8")
+    markdown_path.write_text(_render_markdown(redaction.redact(plan), redaction.redact(response)), encoding="utf-8")
     return {"json_path": str(run_path), "markdown_path": str(markdown_path)}
 
 
@@ -505,7 +507,7 @@ def _write_tool_run(root: str | Path, prefix: str, payload: dict[str, Any]) -> P
     run_dir = paths["root"] / "tool-runs"
     run_dir.mkdir(parents=True, exist_ok=True)
     path = run_dir / f"{prefix}-{now_iso().replace(':', '-')}.json"
-    write_json(path, payload)
+    write_json(path, redaction.redact(payload))
     return path
 
 

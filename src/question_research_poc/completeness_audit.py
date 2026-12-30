@@ -5,6 +5,7 @@ from typing import Any
 
 from .orchestrator import list_records
 from .review_state import build_review_queue, build_workflow_payload
+from .source_independence import ACTION, GATE, claim_independence, high_risk
 
 
 def audit_research_completeness(root: str | Path) -> dict[str, Any]:
@@ -27,6 +28,7 @@ def audit_research_completeness(root: str | Path) -> dict[str, Any]:
     claims = list_records(project_root, "claims")
     evidence = list_records(project_root, "evidence")
     reviews = list_records(project_root, "reviews")
+    independence = claim_independence(claims, sources, evidence)
     workflow = build_workflow_payload(project_root)
     review_queue = build_review_queue(project_root)
 
@@ -64,8 +66,18 @@ def audit_research_completeness(root: str | Path) -> dict[str, Any]:
         claim_id = str(claim.get("id", ""))
         rows = evidence_by_claim.get(claim_id, [])
         active_rows = [row for row in rows if str(row.get("status", "candidate")) != "rejected"]
+        assessment = independence[claim_id]
+        if high_risk(claim) and assessment["support_count"] < 2:
+            action = ("需安装含来源独立性判定的 ai-research-workflow 后重新审计。"
+                      if assessment.get("status") == "engine_unavailable" else ACTION)
+            _add_blocker(blockers, items, GATE, str(claim.get("text", "")), action, records=[claim])
+        elif assessment.get("source_count", 0) > assessment.get("family_count", 0):
+            _add_warning(warnings, items, "shared_origin", str(claim.get("text", "")),
+                         "部分证据来自同一原件，已按来源链合并计数。", records=[claim])
         if not active_rows:
             _add_blocker(blockers, items, "claim_without_evidence", str(claim.get("text", "")), "给这个主张补充证据。", records=[claim])
+        # v1 records whether a counter-search was documented, including
+        # rejected cards. Only the separate provenance audit counts votes.
         if not any(str(row.get("relation", "")) in {"contradicts", "context"} for row in rows):
             _add_warning(warnings, items, "missing_counter_evidence", str(claim.get("text", "")), "建议补充反证、上下文证据或反证搜索记录。", records=[claim])
         if not any(str(row.get("status", "")) == "verified" and str(row.get("relation", "")) == "supports" for row in active_rows):
@@ -118,6 +130,8 @@ def audit_research_completeness(root: str | Path) -> dict[str, Any]:
         "warnings": warnings,
         "next_actions": _next_actions_from_blockers(blockers) or _next_actions_from_warnings(items) or ["可以生成阶段性答案；发布前仍建议导出研究包人工复核。"],
         "coverage": coverage,
+        # coverage is embedded verbatim in the canonical research-output.v1.
+        "source_independence": independence,
         "items": items,
         "human_review_required": bool(blockers or required_review_queue),
     }
@@ -161,6 +175,7 @@ def _is_video_source(source: dict[str, Any]) -> bool:
 
 def _next_actions_from_blockers(blockers: list[str]) -> list[str]:
     mapping = {
+        GATE: ACTION,
         "no_sources": "先通过资料收件箱、搜索桥接、网页抓取或视频知识包导入来源。",
         "unknown_source_quality": "优先处理审核队列里的来源质量项。",
         "no_claims": "先生成研究计划并写入主张。",
