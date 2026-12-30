@@ -116,3 +116,9 @@ See [the original four-test source, pinned schema checks and initial harness blo
 ## Expose existing WebUI smoke source with explicit project and reversible environment
 
 See [source, actual checks and remaining limits](docs/webui-smoke-source.md). No complete workflow or live-provider execution is claimed.
+
+## About the Author
+
+I’m [Bingcan (Lucas) Huang](https://tuyujia.com.cn/acan/), an insurance broker with a background in Chinese medicine who builds software with AI in his spare time.
+
+You can also browse [my other tools](https://tuyujia.com.cn/acan/tools.html) or read [how I got here](https://tuyujia.com.cn/acan/cv/index.html).
